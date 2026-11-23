@@ -1,7 +1,8 @@
 import { Hono } from "hono";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { createDb } from "../db/client";
 import { aiCache, aiJobs, items, user } from "../db/schema";
+import { createLibraryExport } from "../lib/library-export";
 import {
   DEFAULT_AI_MODEL,
   DEFAULT_AI_QUEUE_INTERVAL_MINUTES,
@@ -56,7 +57,7 @@ router.patch("/me", async (c) => {
   return c.json(updated);
 });
 
-// GET /api/user/export — download all items as JSON
+// GET /api/user/export — download one CSV per content type in a ZIP archive
 router.get("/export", async (c) => {
   const userId = c.get("userId");
   const db = createDb(c.env.DB);
@@ -64,12 +65,16 @@ router.get("/export", async (c) => {
   const allItems = await db
     .select()
     .from(items)
-    .where(eq(items.userId, userId));
+    .where(eq(items.userId, userId))
+    .orderBy(asc(items.contentType), asc(items.id));
 
-  return new Response(JSON.stringify({ exported_at: new Date().toISOString(), items: allItems }, null, 2), {
+  const archive = createLibraryExport(allItems);
+  if (!archive) return c.body(null, 204);
+
+  return new Response(archive, {
     headers: {
-      "Content-Type": "application/json",
-      "Content-Disposition": `attachment; filename="sirajhub-export-${new Date().toISOString().slice(0, 10)}.json"`,
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="sirajhub-export-${new Date().toISOString().slice(0, 10)}.zip"`,
     },
   });
 });

@@ -1262,15 +1262,22 @@ function DataTab() {
     setMessage(null);
     try {
       const response = await userApi.exportItems();
+      if (response.status === 204) {
+        setMessage("Your library has no items to export.");
+        return;
+      }
       if (!response.ok) throw new Error("Export failed");
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "sirajhub-export.json";
+      a.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1]
+        ?? "sirajhub-export.zip";
+      document.body.append(a);
       a.click();
-      URL.revokeObjectURL(url);
-      setMessage("Export downloaded.");
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      setMessage("ZIP download started.");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "Export failed");
     } finally {
@@ -1283,11 +1290,11 @@ function DataTab() {
       <Card>
         <CardHeader>
           <CardTitle>Export Library</CardTitle>
-          <CardDescription>Download your tracked items as a JSON file.</CardDescription>
+          <CardDescription>Download a ZIP with one CSV file for each content type in your library.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <Button onClick={handleExport} disabled={exporting}>
-            {exporting ? "Preparing export…" : "Download export"}
+            {exporting ? "Preparing export…" : "Download CSVs"}
           </Button>
         </CardContent>
       </Card>

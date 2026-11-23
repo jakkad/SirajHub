@@ -156,3 +156,12 @@ See [the detailed refactor notes](Refactor-2026-10-04.md) for measured bundle si
 
 - The shared overlay shows the title on the first line, with the finished year on the left and the saved star rating on the right below it.
 - The rating remains visible when the finished year is missing or switched off. Video durations now appear in the top-right corner to give the stars room.
+
+## v4.08 — November 23, 2026
+
+| Version | Date | User-facing changes |
+|---|---|---|
+| 4.08 | 2026-11-23 | **Settings → Data → Download CSVs** downloads a ZIP with one CSV file for each content type in your library. |
+
+- The export endpoint groups the signed-in user's items by type and writes files such as `book.csv` and `movie.csv`. Each file includes column headers and uses UTF-8 for titles and notes.
+- Settings shows a message when the library is empty. Tests cover CSV formatting and grouping, and a local Worker check verified that the download only includes items from the signed-in account.
