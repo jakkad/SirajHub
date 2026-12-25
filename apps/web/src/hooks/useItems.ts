@@ -20,7 +20,7 @@ const BOOK_PAGE_COUNTS_QUERY_KEY = "book-page-counts";
 // Item changes also affect list previews, recommendations, and duplicate groups.
 function invalidateLibrary(client: QueryClient) {
   return Promise.all([
-    QUERY_KEY, DUPLICATES_QUERY_KEY, "custom-lists", "item-lists", "ai-next", "reminders",
+    QUERY_KEY, DUPLICATES_QUERY_KEY, BOOK_PAGE_COUNTS_QUERY_KEY, "custom-lists", "item-lists", "ai-next", "reminders",
   ].map((key) => client.invalidateQueries({ queryKey: [key] })));
 }
 
@@ -94,8 +94,7 @@ export function useLookupBookPageCounts() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (ids?: string[]) => itemsApi.lookupBookPageCounts(ids),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: [BOOK_PAGE_COUNTS_QUERY_KEY] });
+    onSettled: () => {
       void invalidateLibrary(qc);
     },
   });

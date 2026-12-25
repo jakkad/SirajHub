@@ -40,8 +40,9 @@ export function useNextList(contentType?: string) {
     queryKey: ["ai-next", contentType ?? "all"],
     queryFn: () => aiApi.getNextList(contentType),
     refetchInterval: (query) => {
-      const state = query.state.data;
-      return state?.job && ["queued", "processing"].includes(state.job.status) ? 30000 : false;
+      const job = query.state.data?.job;
+      if (query.state.status === "error" || !job) return false;
+      return ["queued", "processing"].includes(job.status) ? 30_000 : false;
     },
   });
 }

@@ -1017,22 +1017,30 @@ router.post("/books/page-counts/lookup", async (c) => {
 router.get("/books/page-counts/status", async (c) => {
   const userId = c.get("userId");
   const db = createDb(c.env.DB);
-  const [jobs, missing] = await Promise.all([
-    db.select().from(aiJobs).where(and(eq(aiJobs.userId, userId), eq(aiJobs.jobType, "fetch_book_pages"))),
-    db.select({ id: items.id }).from(items).where(and(eq(items.userId, userId), eq(items.contentType, "book"), isNull(items.pageCount))),
-  ]);
-  const latestByItem = new Map<string, (typeof jobs)[number]>();
-  for (const job of jobs.sort((a, b) => b.createdAt - a.createdAt)) {
-    if (job.itemId && !latestByItem.has(job.itemId)) latestByItem.set(job.itemId, job);
+  const booksWithJobs = await db
+    .select({ itemId: items.id, pageCount: items.pageCount, status: aiJobs.status })
+    .from(items)
+    .leftJoin(aiJobs, and(
+      eq(aiJobs.itemId, items.id),
+      eq(aiJobs.userId, userId),
+      eq(aiJobs.jobType, "fetch_book_pages")
+    ))
+    .where(and(eq(items.userId, userId), eq(items.contentType, "book")))
+    .orderBy(desc(aiJobs.createdAt), desc(aiJobs.id));
+
+  const status = { missingCount: 0, queuedCount: 0, processingCount: 0, completedCount: 0, failedCount: 0 };
+  const seen = new Set<string>();
+  for (const book of booksWithJobs) {
+    if (seen.has(book.itemId)) continue;
+    seen.add(book.itemId);
+    if (book.status === "completed") status.completedCount += 1;
+    if (book.pageCount != null) continue;
+    status.missingCount += 1;
+    if (book.status === "queued") status.queuedCount += 1;
+    if (book.status === "processing") status.processingCount += 1;
+    if (book.status === "failed") status.failedCount += 1;
   }
-  const latest = [...latestByItem.values()];
-  return c.json({
-    missingCount: missing.length,
-    queuedCount: latest.filter((job) => job.status === "queued").length,
-    processingCount: latest.filter((job) => job.status === "processing").length,
-    completedCount: latest.filter((job) => job.status === "completed").length,
-    failedCount: latest.filter((job) => job.status === "failed").length,
-  });
+  return c.json(status);
 });
 
 router.post("/:id/resync-tv", async (c) => {

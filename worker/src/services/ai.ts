@@ -72,6 +72,7 @@ ${JSON.stringify(schema)}`
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const res = await fetch(`${url}?key=${apiKey}`, {
       method: "POST",
+      signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [{ parts: [{ text: effectivePrompt }] }],

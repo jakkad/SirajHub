@@ -99,7 +99,7 @@ export function TypePageLayout({ contentType, title, showStatusFilters = true, d
   const { mutate: deleteSavedView } = useDeleteSavedView();
   const { mutate: bulkDeleteItems, isPending: bulkDeleting } = useBulkDeleteItems();
   const { mutate: lookupBookPageCounts, isPending: pageCountLookupPending } = useLookupBookPageCounts();
-  const { data: pageCountStatus } = useBookPageCountStatus(contentType === "book" && allItems.length > 0);
+  const { data: pageCountStatus, isError: pageCountStatusError } = useBookPageCountStatus(contentType === "book" && allItems.length > 0);
 
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -133,10 +133,10 @@ export function TypePageLayout({ contentType, title, showStatusFilters = true, d
   const activeSortDirection = effectiveFilters.sortDirection ?? DEFAULT_SORT_DIRECTION;
   const activeSortLabel = SORT_OPTIONS.find((option) => option.id === activeSortBy)?.label ?? "Updated date";
   const activeDirectionLabel = SORT_DIRECTIONS.find((option) => option.id === activeSortDirection)?.label ?? "Descending";
-  const missingPageCount = contentType === "book"
-    ? pageCountStatus?.missingCount ?? allItems.filter((item) => item.pageCount == null).length
-    : null;
-  const pageCountWorkRemaining = (pageCountStatus?.queuedCount ?? 0) + (pageCountStatus?.processingCount ?? 0);
+  const missingPageCount = pageCountStatus?.missingCount ?? allItems.filter((item) => item.pageCount == null).length;
+  const pageCountWorkRemaining = pageCountStatusError
+    ? 0
+    : (pageCountStatus?.queuedCount ?? 0) + (pageCountStatus?.processingCount ?? 0);
 
   useEffect(() => {
     if (contentType !== "book") return;
@@ -187,17 +187,20 @@ export function TypePageLayout({ contentType, title, showStatusFilters = true, d
               </div>
             </div>
 
-            {missingPageCount != null ? (
+            {contentType === "book" && missingPageCount > 0 ? (
               <Button
                 variant="secondary"
                 size="sm"
                 className="shrink-0 self-end rounded-full uppercase tracking-wide"
-                disabled={missingPageCount === 0 || pageCountLookupPending || pageCountWorkRemaining > 0}
+                disabled={pageCountLookupPending || pageCountWorkRemaining > 0}
                 onClick={() => lookupBookPageCounts(undefined)}
-                aria-label={`${missingPageCount} page count${missingPageCount === 1 ? "" : "s"} missing. Check missing page counts.`}
               >
-                <RefreshCw data-icon="inline-start" className={cn((pageCountLookupPending || pageCountWorkRemaining > 0) && "animate-spin")} />
-                {missingPageCount} page count{missingPageCount === 1 ? "" : "s"} missing
+                <RefreshCw data-icon="inline-start" className={cn(pageCountLookupPending && "animate-spin")} />
+                {pageCountLookupPending
+                  ? "Queuing page counts…"
+                  : pageCountWorkRemaining > 0
+                    ? `${pageCountWorkRemaining} page-count lookup${pageCountWorkRemaining === 1 ? "" : "s"} pending`
+                    : `${missingPageCount} page count${missingPageCount === 1 ? "" : "s"} missing`}
               </Button>
             ) : null}
           </div>
@@ -408,13 +411,11 @@ export function TypePageLayout({ contentType, title, showStatusFilters = true, d
       {/* ─── MAIN CONTENT BODY ─── */}
       <div className="flex flex-col gap-12 w-full">
         {!isLoading ? (
-          <div className="pb-6">
-            <NextToConsume
-              contentType={contentType}
-              title={`${title} Next To Consume`}
-              description={`Top suggestion scores for your ${title.toLowerCase()} queue.`}
-            />
-          </div>
+          <NextToConsume
+            contentType={contentType}
+            title={`${title} Next To Consume`}
+            description={`Top suggestion scores for your ${title.toLowerCase()} queue.`}
+          />
         ) : null}
 
         <div className="w-full">

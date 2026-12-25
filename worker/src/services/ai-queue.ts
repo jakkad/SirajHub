@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { createDb, type Db } from "../db/client";
 import { aiCache, aiJobs, itemTags, items, tags } from "../db/schema";
@@ -22,6 +22,7 @@ export type AiJobStatus = "queued" | "processing" | "completed" | "failed";
 const MAX_RETRY_ATTEMPTS = 3;
 const RETRY_DELAY_MINUTES = 60;
 const IMMEDIATE_RUN_THRESHOLD = 5;
+const SCORING_AND_PAGE_LOOKUP_STALE_MS = 5 * 60 * 1000;
 
 function mergeMetadataJson(existingValue: string | null, freshValue: string | undefined) {
   const parse = (value: string | null | undefined) => {
@@ -508,6 +509,21 @@ async function processFetchBookPagesJob(db: Db, env: Env, job: typeof aiJobs.$in
 
 export async function processAiQueue(env: Env) {
   const db = createDb(env.DB);
+  const now = Date.now();
+
+  // These provider requests have deadlines. Older processing rows can be left
+  // behind when a Worker is interrupted before it records the result.
+  await db.update(aiJobs).set({
+    status: sql`case when ${aiJobs.attempts} >= ${aiJobs.maxAttempts} then 'failed' else 'queued' end`,
+    runAfter: now,
+    updatedAt: now,
+    lastError: "The previous attempt did not finish.",
+  }).where(and(
+    eq(aiJobs.status, "processing"),
+    inArray(aiJobs.jobType, ["score_item", "fetch_book_pages"]),
+    lte(aiJobs.updatedAt, now - SCORING_AND_PAGE_LOOKUP_STALE_MS)
+  ));
+
   let processed = 0;
 
   while (processed < 25) {
@@ -529,12 +545,22 @@ export async function processAiQueue(env: Env) {
           updatedAt: Date.now(),
           lastError: null,
         })
-        .where(and(eq(aiJobs.id, job.id), eq(aiJobs.status, "queued"), lte(aiJobs.runAfter, Date.now())))
+        .where(and(
+          eq(aiJobs.id, job.id),
+          eq(aiJobs.status, "queued"),
+          eq(aiJobs.attempts, job.attempts),
+          lte(aiJobs.runAfter, Date.now())
+        ))
         .returning({ id: aiJobs.id });
 
       // Another request or cron invocation may have claimed this job first.
       if (!claimed) continue;
 
+      const currentAttempt = and(
+        eq(aiJobs.id, job.id),
+        eq(aiJobs.status, "processing"),
+        eq(aiJobs.attempts, attempt)
+      );
       try {
         const output =
           job.jobType === "analyze_item"
@@ -555,7 +581,7 @@ export async function processAiQueue(env: Env) {
             updatedAt: Date.now(),
             lastError: null,
           })
-          .where(eq(aiJobs.id, job.id));
+          .where(currentAttempt);
       } catch (error) {
         const message = error instanceof Error ? error.message : "AI job failed";
         const exhausted = attempt >= job.maxAttempts;
@@ -568,7 +594,7 @@ export async function processAiQueue(env: Env) {
             runAfter: exhausted ? job.runAfter : Date.now() + RETRY_DELAY_MINUTES * 60 * 1000,
             updatedAt: Date.now(),
           })
-          .where(eq(aiJobs.id, job.id));
+          .where(currentAttempt);
       }
 
       processed += 1;

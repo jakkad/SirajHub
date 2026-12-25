@@ -175,3 +175,14 @@ See [the detailed refactor notes](Refactor-2026-10-04.md) for measured bundle si
 - Enable Lists under **Settings → Labs**, create a list, and use **Add item** to enter a title manually. **Import items** accepts pasted titles, one per line, or a CSV. The preview shows which entries are ready to import.
 - New items are saved to the library and appended to the selected list in input order. When an entry matches a library item, the import links the existing item and keeps its saved status. A list can contain each library item only once.
 - Browser checks covered list creation, manual entry, pasted titles, and CSV upload. Local API checks covered import retries, order, and list ownership.
+
+## v4.10 — December 25, 2026
+
+| Version | Date | User-facing changes |
+|---|---|---|
+| 4.10 | 2026-12-25 | Fixed persistent page-count and recommendation loading indicators on Books. |
+
+- The page-count button disappears when all books have a count. A text status shows how many lookups are pending for books that still need a count.
+- **Next To Consume** shows available recommendations while scoring runs in the background. Queued and active scoring use text badges.
+- Book metadata and AI provider requests now time out. The worker retries interrupted scoring and page-count jobs that have attempts left and marks exhausted jobs as failed.
+- The local browser check verified the idle Books page. Local API checks covered stale-job recovery and a library with over 100 recommendations. The build, type checks, and 12 tests passed.

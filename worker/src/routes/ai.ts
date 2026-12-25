@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { createDb } from "../db/client";
 import { aiCache, aiJobs, items } from "../db/schema";
 import { resolveAiQueueIntervalMinutes } from "../lib/user-settings";
@@ -17,7 +17,6 @@ import {
   repeatAiJob,
   retryAiJob,
   serializeJob,
-  syncSuggestMetrics,
   type AiJobType,
 } from "../services/ai-queue";
 import type { Env } from "../types";
@@ -154,40 +153,34 @@ router.get("/next", async (c) => {
   const db = createDb(c.env.DB);
   const contentType = c.req.query("content_type");
 
-  await processAiQueue(c.env);
+  const now = Date.now();
+  const filters = [eq(items.userId, userId), eq(items.status, "suggestions")];
+  if (contentType) filters.push(eq(items.contentType, contentType));
 
-  const rankingItems = await db
-    .select()
-    .from(items)
-    .where(
-      contentType
-        ? and(eq(items.userId, userId), eq(items.status, "suggestions"), eq(items.contentType, contentType))
-        : and(eq(items.userId, userId), eq(items.status, "suggestions"))
-    );
+  const scoreJobs = await db.select().from(aiJobs)
+    .where(and(
+      eq(aiJobs.userId, userId),
+      eq(aiJobs.jobType, "score_item"),
+      inArray(aiJobs.status, ["queued", "processing"]),
+      inArray(aiJobs.itemId, db.select({ id: items.id }).from(items).where(and(...filters)))
+    ))
+    .orderBy(desc(aiJobs.createdAt));
+  const rankingItems = await db.select().from(items).where(and(...filters));
 
-  const syncedItems = await syncSuggestMetrics(db, rankingItems);
-  const eligibleItems = syncedItems.filter((item) => isRecommendationEligible(item));
-  const relevantItemIds = eligibleItems.map((item) => item.id);
-  const scoreJobs = relevantItemIds.length > 0
-    ? await db
-        .select()
-        .from(aiJobs)
-        .where(
-          and(
-            eq(aiJobs.userId, userId),
-            eq(aiJobs.jobType, "score_item"),
-            inArray(aiJobs.itemId, relevantItemIds),
-            or(eq(aiJobs.status, "queued"), eq(aiJobs.status, "processing"))
-          )
-        )
-    : [];
-  const activeScoreJob = scoreJobs.sort((a, b) => b.createdAt - a.createdAt)[0] ?? null;
+  const eligibleItems = rankingItems.filter((item) => isRecommendationEligible(item, now));
+  const eligibleIds = new Set(eligibleItems.map((item) => item.id));
+  const relevantJobs = scoreJobs.filter((job) => job.itemId && eligibleIds.has(job.itemId));
+  const activeScoreJob = relevantJobs.find((job) => job.status === "processing") ?? relevantJobs[0];
 
-  const result = [...eligibleItems]
+  if (relevantJobs.some((job) => job.status === "queued" && job.runAfter <= now)) {
+    c.executionCtx.waitUntil(processAiQueue(c.env));
+  }
+
+  const result = eligibleItems
+    .map((item) => ({ ...item, score: computeFinalSuggestMetric(item, now) }))
     .sort((a, b) => {
-      const aScore = computeFinalSuggestMetric(a) ?? -1;
-      const bScore = computeFinalSuggestMetric(b) ?? -1;
-      if (bScore !== aScore) return bScore - aScore;
+      const scoreDifference = (b.score ?? -1) - (a.score ?? -1);
+      if (scoreDifference !== 0) return scoreDifference;
       if ((b.suggestMetricUpdatedAt ?? 0) !== (a.suggestMetricUpdatedAt ?? 0)) {
         return (b.suggestMetricUpdatedAt ?? 0) - (a.suggestMetricUpdatedAt ?? 0);
       }
@@ -196,11 +189,11 @@ router.get("/next", async (c) => {
     })
     .map((item) => ({
       id: item.id,
-      score: item.suggestMetricFinal,
+      score: item.score,
       baseScore: item.suggestMetricBase,
       explanation: item.suggestMetricReason,
       boosts: {
-        recent: getRecentBoost(item.createdAt, item.status),
+        recent: getRecentBoost(item.createdAt, item.status, now),
         trending: getTrendingBoost(item.trendingBoostEnabled),
         manual: getManualBoost(item.manualBoost),
       },

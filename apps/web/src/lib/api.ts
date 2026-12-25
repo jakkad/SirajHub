@@ -352,7 +352,7 @@ export const aiApi = {
     const params = new URLSearchParams();
     if (contentType) params.set("content_type", contentType);
     const qs = params.toString();
-    return request(`/api/ai/next${qs ? `?${qs}` : ""}`);
+    return request(`/api/ai/next${qs ? `?${qs}` : ""}`, { signal: AbortSignal.timeout(10_000) });
   },
 
   listJobs(): Promise<{ jobs: AiQueueJob[] }> {
@@ -782,11 +782,12 @@ export const itemsApi = {
     return request("/api/items/books/page-counts/lookup", {
       method: "POST",
       body: JSON.stringify(ids ? { ids } : {}),
+      signal: AbortSignal.timeout(15_000),
     });
   },
 
   bookPageCountStatus(): Promise<BookPageCountStatus> {
-    return request("/api/items/books/page-counts/status");
+    return request("/api/items/books/page-counts/status", { signal: AbortSignal.timeout(10_000) });
   },
 
   merge(sourceId: string, targetId: string): Promise<Item> {

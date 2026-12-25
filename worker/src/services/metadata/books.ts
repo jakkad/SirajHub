@@ -47,7 +47,8 @@ export async function fetchBooks(input: string, env: Env): Promise<FetchedMetada
   // ── Primary: Open Library (no key needed) ─────────────────────────────────
   const olRes = await fetch(
     `https://openlibrary.org/search.json?q=${encodeURIComponent(input)}` +
-      `&fields=title,author_name,cover_i,first_publish_year,isbn,key,number_of_pages_median&limit=5`
+      `&fields=title,author_name,cover_i,first_publish_year,isbn,key,number_of_pages_median&limit=5`,
+    { signal: AbortSignal.timeout(15_000) }
   );
 
   let openLibraryFallback: OLSearchResult | undefined;
@@ -78,7 +79,8 @@ export async function fetchBooks(input: string, env: Env): Promise<FetchedMetada
   // ── Fallback: Google Books ─────────────────────────────────────────────────
   const gbRes = await fetch(
     `https://www.googleapis.com/books/v1/volumes` +
-      `?q=${encodeURIComponent(input)}${env.GOOGLE_BOOKS_API_KEY ? `&key=${env.GOOGLE_BOOKS_API_KEY}` : ""}&maxResults=5`
+      `?q=${encodeURIComponent(input)}${env.GOOGLE_BOOKS_API_KEY ? `&key=${env.GOOGLE_BOOKS_API_KEY}` : ""}&maxResults=5`,
+    { signal: AbortSignal.timeout(15_000) }
   );
   if (!gbRes.ok) {
     if (openLibraryFallback) return openLibraryResult(openLibraryFallback, input);
