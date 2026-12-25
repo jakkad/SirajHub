@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Upload } from "lucide-react";
 import { useCreateList, useDeleteList, useList, useLists, useReorderListItems, useReorderLists, useUpdateList } from "../hooks/useLists";
+import { AddItemDialog } from "../components/AddItemDialog";
 import { useLabs } from "../hooks/useLabs";
 import { CONTENT_TYPES } from "../lib/constants";
 import { Badge } from "@/components/ui/badge";
@@ -19,21 +20,39 @@ export const Route = createFileRoute("/lists")({
 function ListsPage() {
   const { labs, isLoading: labsLoading } = useLabs();
   const { data, isLoading } = useLists({ enabled: labs.lists });
-  const { mutate: createList, isPending: creatingList } = useCreateList();
+  const { mutate: createList, isPending: creatingList, error: createError } = useCreateList();
   const { mutate: reorderLists, isPending: reorderingLists } = useReorderLists();
   const { mutate: updateList, isPending: savingList } = useUpdateList();
   const { mutate: deleteList, isPending: deletingList } = useDeleteList();
   const { mutate: reorderListItems, isPending: reorderingItems } = useReorderListItems();
   const [selectedListId, setSelectedListId] = useState<string | null>(null);
+  const [addMode, setAddMode] = useState<"manual" | "paste" | null>(null);
   const [createForm, setCreateForm] = useState({ name: "", description: "", color: "#94a3b8" });
   const [editForm, setEditForm] = useState({ name: "", description: "", color: "#94a3b8" });
 
-  const lists = data?.lists ?? [];
+  const lists = useMemo(() => data?.lists ?? [], [data]);
   const selectedList = useMemo(
     () => lists.find((list) => list.id === selectedListId) ?? null,
     [lists, selectedListId]
   );
   const { data: listDetail, isLoading: isLoadingDetail } = useList(selectedListId, { enabled: labs.lists });
+
+  useEffect(() => {
+    if (!lists.length) {
+      setSelectedListId(null);
+      return;
+    }
+    setSelectedListId((current) => (current && lists.some((list) => list.id === current) ? current : (lists[0]?.id ?? null)));
+  }, [lists]);
+
+  useEffect(() => {
+    if (!selectedList) return;
+    setEditForm({
+      name: selectedList.name,
+      description: selectedList.description ?? "",
+      color: selectedList.color,
+    });
+  }, [selectedList]);
 
   if (labsLoading) {
     return <div className="py-20 text-center text-muted-foreground">Loading lists…</div>;
@@ -63,23 +82,6 @@ function ListsPage() {
       </div>
     );
   }
-
-  useEffect(() => {
-    if (!lists.length) {
-      setSelectedListId(null);
-      return;
-    }
-    setSelectedListId((current) => (current && lists.some((list) => list.id === current) ? current : (lists[0]?.id ?? null)));
-  }, [lists]);
-
-  useEffect(() => {
-    if (!selectedList) return;
-    setEditForm({
-      name: selectedList.name,
-      description: selectedList.description ?? "",
-      color: selectedList.color,
-    });
-  }, [selectedList]);
 
   function handleCreateList() {
     const name = createForm.name.trim();
@@ -188,6 +190,7 @@ function ListsPage() {
                   className="h-11 w-full"
                 />
               </div>
+              {createError ? <p role="alert" className="text-sm text-destructive">{createError.message}</p> : null}
               <Button onClick={handleCreateList} disabled={creatingList || !createForm.name.trim()}>
                 {creatingList ? "Creating…" : "Create list"}
               </Button>
@@ -307,10 +310,26 @@ function ListsPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-[hsl(var(--border))] pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[hsl(var(--border))] pt-5">
                   <Badge variant="outline">{selectedList.itemCount} items</Badge>
-                  <Badge variant="secondary">Ordered collection</Badge>
+                  <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" onClick={() => setAddMode("paste")}>
+                      <Upload className="size-4" /> Import items
+                    </Button>
+                    <Button onClick={() => setAddMode("manual")}>
+                      <Plus className="size-4" /> Add item
+                    </Button>
+                  </div>
                 </div>
+                {addMode ? (
+                  <AddItemDialog
+                    key={selectedList.id}
+                    open
+                    list={selectedList}
+                    initialMode={addMode}
+                    onClose={() => setAddMode(null)}
+                  />
+                ) : null}
 
                 {isLoadingDetail ? (
                   <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -380,7 +399,7 @@ function ListsPage() {
                   </div>
                 ) : (
                   <div className="rounded-[24px] border border-dashed border-[hsl(var(--border))] p-6 text-sm text-muted-foreground">
-                    This list is empty for now. Open any item and add it to this collection from the new Lists section.
+                    This list is empty. Add an item or import several at once.
                   </div>
                 )}
               </>

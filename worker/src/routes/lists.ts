@@ -4,6 +4,7 @@ import { ulid } from "ulidx";
 import { createDb } from "../db/client";
 import { items, listItems, lists } from "../db/schema";
 import { enforceLabEnabled } from "../lib/labs";
+import { appendListItem } from "../lib/list-items";
 import type { Env } from "../types";
 
 type Variables = { userId: string };
@@ -270,27 +271,8 @@ router.post("/item/:itemId", async (c) => {
     .where(and(eq(lists.id, listId), eq(lists.userId, userId)));
   if (!list) return c.json({ error: "List not found" }, 404);
 
-  const [existing] = await db
-    .select({ listId: listItems.listId })
-    .from(listItems)
-    .where(and(eq(listItems.listId, listId), eq(listItems.itemId, itemId)));
-  if (existing) return c.json({ ok: true, alreadyPresent: true });
-
-  const [lastPosition] = await db
-    .select({ position: listItems.position })
-    .from(listItems)
-    .where(eq(listItems.listId, listId))
-    .orderBy(desc(listItems.position))
-    .limit(1);
-
-  await db.insert(listItems).values({
-    listId,
-    itemId,
-    position: (lastPosition?.position ?? -1) + 1,
-    addedAt: Date.now(),
-  });
-
-  return c.json({ ok: true });
+  const result = await appendListItem(db, listId, itemId);
+  return c.json(result.meta.changes ? { ok: true } : { ok: true, alreadyPresent: true });
 });
 
 router.delete("/item/:itemId/:listId", async (c) => {

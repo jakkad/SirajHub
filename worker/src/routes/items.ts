@@ -3,10 +3,11 @@ import { Hono } from "hono";
 import { and, asc, desc, eq, inArray, isNull, like, or } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { createDb } from "../db/client";
-import { aiJobs, importJobs, importSourceMappings, itemTags, items } from "../db/schema";
-import { resolveAiQueueIntervalMinutes, resolveMetadataEnv } from "../lib/user-settings";
+import { aiJobs, importJobs, importSourceMappings, itemTags, items, lists } from "../db/schema";
+import { resolveAiQueueIntervalMinutes, resolveLabsSettings, resolveMetadataEnv } from "../lib/user-settings";
 import { getRunAfterFromInterval, processAiQueue, queueAiJob, syncSuggestMetrics } from "../services/ai-queue";
 import { fetchTMDB } from "../services/metadata/movies";
+import { appendListItem } from "../lib/list-items";
 import type { Env } from "../types";
 
 type Variables = { userId: string; syncKey?: boolean };
@@ -363,12 +364,26 @@ function buildDuplicateScan(itemsList: Array<typeof items.$inferSelect>) {
     .filter((group) => group.items.length > 1);
 }
 
+async function validateListDestination(db: ReturnType<typeof createDb>, userId: string, listId: unknown) {
+  if (listId === undefined) return;
+  if (typeof listId !== "string" || !listId) {
+    return { error: "List ID is invalid", status: 400 } as const;
+  }
+  const labs = await resolveLabsSettings(db, userId);
+  if (!labs.lists) {
+    return { error: "Lists are disabled. Enable Lists in Settings → Labs.", status: 403 } as const;
+  }
+  const [list] = await db.select({ id: lists.id }).from(lists)
+    .where(and(eq(lists.id, listId), eq(lists.userId, userId)));
+  if (!list) return { error: "List not found", status: 404 } as const;
+}
+
 async function runImportJob(
   db: ReturnType<typeof createDb>,
   userId: string,
   source: ImportSourceId,
   rows: ImportRowInput[],
-  options?: { resyncMetadata?: boolean }
+  options: { resyncMetadata?: boolean; listId?: string }
 ) {
   const sourceMeta = VALID_IMPORT_SOURCES.find((entry) => entry.id === source) ?? VALID_IMPORT_SOURCES[0];
   const now = Date.now();
@@ -384,10 +399,11 @@ async function runImportJob(
     totalRows: rows.length,
     createdAt: now,
     updatedAt: now,
-    metadata: JSON.stringify({ source, fileRows: rows.length }),
+    metadata: JSON.stringify({ source, fileRows: rows.length, listId: options.listId }),
   });
 
   const createdIds: string[] = [];
+  let addedToListCount = 0;
   const duplicates: Array<{ row: number; title?: string; duplicate: ReturnType<typeof serializeDuplicate> }> = [];
   const errors: Array<{ row: number; title?: string; error: string }> = [];
 
@@ -497,6 +513,10 @@ async function runImportJob(
       contentType,
     });
     if (duplicate) {
+      if (options.listId) {
+        const result = await appendListItem(db, options.listId, duplicate.item.id);
+        addedToListCount += result.meta.changes;
+      }
       duplicates.push({ row: rowNumber, title, duplicate: serializeDuplicate(duplicate) });
       await db.insert(importSourceMappings).values({
         id: ulid(),
@@ -525,7 +545,7 @@ async function runImportJob(
       progress.progressTotal = null;
     }
 
-    await db.insert(items).values({
+    const insertItem = db.insert(items).values({
       id,
       userId,
       title,
@@ -553,6 +573,12 @@ async function runImportJob(
       updatedAt: itemNow,
     });
 
+    if (options.listId) {
+      await db.batch([insertItem, appendListItem(db, options.listId, id)]);
+      addedToListCount += 1;
+    } else {
+      await insertItem;
+    }
     createdIds.push(id);
 
     await db.insert(importSourceMappings).values({
@@ -572,7 +598,7 @@ async function runImportJob(
     if (contentType === "book" && row.pageCount == null) {
       await queueAiJob(db, userId, "fetch_book_pages", { itemId: id }, getRunAfterFromInterval(intervalMinutes), id);
     }
-    if (options?.resyncMetadata) {
+    if (options.resyncMetadata) {
       await queueAiJob(db, userId, "fetch_metadata", { itemId: id }, getRunAfterFromInterval(intervalMinutes), id);
     } else {
       await queueAiJob(db, userId, "score_item", { itemId: id }, getRunAfterFromInterval(intervalMinutes), id);
@@ -611,6 +637,7 @@ async function runImportJob(
     duplicates,
     errors,
     importJobId,
+    ...(options.listId ? { addedToListCount } : {}),
   };
 }
 
@@ -729,6 +756,7 @@ router.get("/import/jobs", async (c) => {
 router.post("/", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json<{
+    listId?: string;
     title: string;
     contentType: string;
     status?: string;
@@ -749,7 +777,7 @@ router.post("/", async (c) => {
     finishedAt?: number | null;
   }>();
 
-  if (!body.title || !body.contentType) {
+  if (typeof body.title !== "string" || !body.title.trim() || !body.contentType) {
     return c.json({ error: "title and contentType are required" }, 400);
   }
   if (!isValidContentType(body.contentType)) {
@@ -774,6 +802,9 @@ router.post("/", async (c) => {
   }
 
   const db = createDb(c.env.DB);
+  const listError = await validateListDestination(db, userId, body.listId);
+  if (listError) return c.json({ error: listError.error }, listError.status);
+
   const duplicate = await findDuplicateCandidate(db, userId, {
     sourceUrl: body.sourceUrl,
     externalId: body.externalId,
@@ -783,6 +814,10 @@ router.post("/", async (c) => {
   });
 
   if (duplicate) {
+    if (body.listId) {
+      await appendListItem(db, body.listId, duplicate.item.id);
+      return c.json(duplicate.item);
+    }
     return c.json(
       {
         error: "Potential duplicate detected",
@@ -804,7 +839,7 @@ router.post("/", async (c) => {
     progress.progressTotal = null;
   }
 
-  await db.insert(items).values({
+  const insertItem = db.insert(items).values({
     id,
     userId,
     title: body.title.trim(),
@@ -831,6 +866,12 @@ router.post("/", async (c) => {
     createdAt: now,
     updatedAt: now,
   });
+
+  if (body.listId) {
+    await db.batch([insertItem, appendListItem(db, body.listId, id)]);
+  } else {
+    await insertItem;
+  }
 
   const intervalMinutes = await resolveAiQueueIntervalMinutes(db, userId);
   await queueAiJob(db, userId, "score_item", { itemId: id }, getRunAfterFromInterval(intervalMinutes), id);
@@ -909,7 +950,7 @@ router.post("/merge", async (c) => {
 
 router.post("/import/csv", async (c) => {
   const userId = c.get("userId");
-  const body = await c.req.json<{ rows?: ImportRowInput[]; resyncMetadata?: boolean }>();
+  const body = await c.req.json<{ rows?: ImportRowInput[]; resyncMetadata?: boolean; listId?: string }>();
 
   const rows = body.rows ?? [];
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -917,13 +958,15 @@ router.post("/import/csv", async (c) => {
   }
 
   const db = createDb(c.env.DB);
-  const result = await runImportJob(db, userId, "csv", rows, { resyncMetadata: body.resyncMetadata });
+  const listError = await validateListDestination(db, userId, body.listId);
+  if (listError) return c.json({ error: listError.error }, listError.status);
+  const result = await runImportJob(db, userId, "csv", rows, { resyncMetadata: body.resyncMetadata, listId: body.listId });
   return c.json(result, 201);
 });
 
 router.post("/import/source", async (c) => {
   const userId = c.get("userId");
-  const body = await c.req.json<{ source?: ImportSourceId; rows?: ImportRowInput[]; resyncMetadata?: boolean }>();
+  const body = await c.req.json<{ source?: ImportSourceId; rows?: ImportRowInput[]; resyncMetadata?: boolean; listId?: string }>();
   const source = body.source;
   const rows = body.rows ?? [];
 
@@ -935,7 +978,9 @@ router.post("/import/source", async (c) => {
   }
 
   const db = createDb(c.env.DB);
-  const result = await runImportJob(db, userId, source, rows, { resyncMetadata: body.resyncMetadata });
+  const listError = await validateListDestination(db, userId, body.listId);
+  if (listError) return c.json({ error: listError.error }, listError.status);
+  const result = await runImportJob(db, userId, source, rows, { resyncMetadata: body.resyncMetadata, listId: body.listId });
   return c.json(result, 201);
 });
 

@@ -127,6 +127,7 @@ export interface BulkImportResult {
   duplicates: { row: number; title?: string; duplicate: DuplicateItemSummary }[];
   errors: { row: number; title?: string; error: string }[];
   importJobId: string;
+  addedToListCount?: number;
 }
 
 export interface ImportRowInput extends CreateItemInput {
@@ -691,7 +692,7 @@ export const itemsApi = {
     return request<Item[]>(`/api/items${qs ? `?${qs}` : ""}`);
   },
 
-  create(data: CreateItemInput): Promise<Item> {
+  create(data: CreateItemInput & { listId?: string }): Promise<Item> {
     return request<Item>("/api/items", { method: "POST", body: JSON.stringify(data) });
   },
 
@@ -699,7 +700,7 @@ export const itemsApi = {
     return request(`/api/items/${id}/resync-tv`, { method: "POST" });
   },
 
-  async importCsv(rows: ImportRowInput[], resyncMetadata?: boolean): Promise<BulkImportResult> {
+  async importCsv(rows: ImportRowInput[], resyncMetadata?: boolean, listId?: string): Promise<BulkImportResult> {
     const CHUNK_SIZE = 50;
     const combined: BulkImportResult = {
       created: [],
@@ -715,8 +716,11 @@ export const itemsApi = {
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const res = await request<BulkImportResult>("/api/items/import/csv", {
         method: "POST",
-        body: JSON.stringify({ rows: chunk, resyncMetadata }),
+        body: JSON.stringify({ rows: chunk, resyncMetadata, listId }),
       });
+      if (res.addedToListCount !== undefined) {
+        combined.addedToListCount = (combined.addedToListCount ?? 0) + res.addedToListCount;
+      }
       combined.created.push(...res.created);
       combined.createdCount += res.createdCount;
       combined.duplicateCount += res.duplicateCount;
@@ -729,7 +733,7 @@ export const itemsApi = {
     return combined;
   },
 
-  async importSource(source: string, rows: ImportRowInput[], resyncMetadata?: boolean): Promise<BulkImportResult> {
+  async importSource(source: string, rows: ImportRowInput[], resyncMetadata?: boolean, listId?: string): Promise<BulkImportResult> {
     const CHUNK_SIZE = 50;
     const combined: BulkImportResult = {
       created: [],
@@ -745,8 +749,11 @@ export const itemsApi = {
       const chunk = rows.slice(i, i + CHUNK_SIZE);
       const res = await request<BulkImportResult>("/api/items/import/source", {
         method: "POST",
-        body: JSON.stringify({ source, rows: chunk, resyncMetadata }),
+        body: JSON.stringify({ source, rows: chunk, resyncMetadata, listId }),
       });
+      if (res.addedToListCount !== undefined) {
+        combined.addedToListCount = (combined.addedToListCount ?? 0) + res.addedToListCount;
+      }
       combined.created.push(...res.created);
       combined.createdCount += res.createdCount;
       combined.duplicateCount += res.duplicateCount;

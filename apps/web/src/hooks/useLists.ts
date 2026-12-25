@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listsApi } from "../lib/api";
+import { listsApi, type CustomList } from "../lib/api";
 
 const LISTS_QUERY_KEY = "custom-lists";
 const ITEM_LISTS_QUERY_KEY = "item-lists";
@@ -24,8 +24,11 @@ export function useCreateList() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: { name: string; description?: string; color?: string }) => listsApi.create(data),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: [LISTS_QUERY_KEY] });
+    onSuccess: (created) => {
+      qc.setQueryData<{ lists: CustomList[] }>([LISTS_QUERY_KEY], (data) => ({
+        lists: [...(data?.lists ?? []).filter((list) => list.id !== created.id), created],
+      }));
+      void qc.invalidateQueries({ queryKey: [LISTS_QUERY_KEY] });
     },
   });
 }

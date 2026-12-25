@@ -165,3 +165,13 @@ See [the detailed refactor notes](Refactor-2026-10-04.md) for measured bundle si
 
 - The export endpoint groups the signed-in user's items by type and writes files such as `book.csv` and `movie.csv`. Each file includes column headers and uses UTF-8 for titles and notes.
 - Settings shows a message when the library is empty. Tests cover CSV formatting and grouping, and a local Worker check verified that the download only includes items from the signed-in account.
+
+## v4.09 — December 25, 2026
+
+| Version | Date | User-facing changes |
+|---|---|---|
+| 4.09 | 2026-12-25 | Added manual entry and bulk import directly to ordered custom lists. |
+
+- Enable Lists under **Settings → Labs**, create a list, and use **Add item** to enter a title manually. **Import items** accepts pasted titles, one per line, or a CSV. The preview shows which entries are ready to import.
+- New items are saved to the library and appended to the selected list in input order. When an entry matches a library item, the import links the existing item and keeps its saved status. A list can contain each library item only once.
+- Browser checks covered list creation, manual entry, pasted titles, and CSV upload. Local API checks covered import retries, order, and list ownership.

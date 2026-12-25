@@ -49,9 +49,11 @@ import { Textarea } from "@/components/ui/textarea";
 interface Props {
   open: boolean;
   onClose: () => void;
+  list?: { id: string; name: string };
+  initialMode?: AddMode;
 }
 
-type AddMode = "url" | "search" | "manual" | "csv";
+type AddMode = "url" | "search" | "manual" | "csv" | "paste";
 type PlaylistType = "youtube" | "podcast";
 
 const DEFAULT_FORM = {
@@ -128,8 +130,11 @@ function metadataToDraft(meta: FetchedMetadata, fallbackSource: string | undefin
   };
 }
 
-export function AddItemDialog({ open, onClose }: Props) {
-  const [mode, setMode] = useState<AddMode>("url");
+export function AddItemDialog({ open, onClose, list, initialMode = "url" }: Props) {
+  const [mode, setMode] = useState(initialMode);
+  const [pastedTitles, setPastedTitles] = useState("");
+  const [pasteType, setPasteType] = useState<ContentTypeId>("book");
+  const [pasteCreator, setPasteCreator] = useState("");
   const [form, setForm] = useState<ItemDraft>(DEFAULT_FORM);
   const [resolvedExtras, setResolvedExtras] = useState<ResolvedItemExtras>({});
   const [createDuplicate, setCreateDuplicate] = useState<DuplicateItemSummary | null>(null);
@@ -176,8 +181,20 @@ export function AddItemDialog({ open, onClose }: Props) {
     return prepareImportFile(importSource, csvText);
   }, [csvText, importSource, manualMapping, manualMappingEnabled, parsedCsv]);
 
-  const activeImportPreparation = importSource === "youtube_playlist" ? youtubePlaylistPreparation : fileImportPreparation;
-  const isImportMode = mode === "csv";
+  const pastedPreparation = useMemo<PreparedImportResult>(() => {
+    const rows = pastedTitles.split(/\r\n|\n|\r/)
+      .map((line) => line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "").trim())
+      .filter(Boolean)
+      .map((title) => ({ title, contentType: pasteType, status: "suggestions" as const, creator: pasteCreator.trim() || undefined }));
+    return {
+      rows,
+      preview: rows.slice(0, 6).map((row, index) => ({ ...row, rowNumber: index + 1 })),
+      errors: [],
+    };
+  }, [pastedTitles, pasteType, pasteCreator]);
+  const fileOrPlaylistPreparation = importSource === "youtube_playlist" ? youtubePlaylistPreparation : fileImportPreparation;
+  const activeImportPreparation = mode === "paste" ? pastedPreparation : fileOrPlaylistPreparation;
+  const isImportMode = mode === "csv" || mode === "paste";
   const error = fetchError ?? searchError ?? youtubePlaylistError ?? resolveError ?? saveError ?? importError;
 
   function setField(field: keyof ItemDraft, value: string) {
@@ -194,7 +211,10 @@ export function AddItemDialog({ open, onClose }: Props) {
   }
 
   function reset() {
-    setMode("url");
+    setMode(initialMode);
+    setPastedTitles("");
+    setPasteType("book");
+    setPasteCreator("");
     setForm(DEFAULT_FORM);
     setResolvedExtras({});
     setCreateDuplicate(null);
@@ -250,6 +270,9 @@ export function AddItemDialog({ open, onClose }: Props) {
     const text = await file.text();
     const parsed = parseCsv(text);
     const defaultMapping = createDefaultManualCsvMapping(parsed);
+    if (list && importSource === "csv" && defaultMapping.title && !defaultMapping.contentType) {
+      defaultMapping.fixedContentType ||= "book";
+    }
     setCsvFileName(file.name);
     setCsvText(text);
     setCsvImportResult(null);
@@ -276,8 +299,25 @@ export function AddItemDialog({ open, onClose }: Props) {
   function handleImport() {
     if (activeImportPreparation.rows.length === 0) return;
     importItems(
-      { source: importSource, rows: activeImportPreparation.rows, resyncMetadata },
-      { onSuccess: (result) => setCsvImportResult(result) }
+      {
+        source: mode === "paste" ? "csv" : importSource,
+        rows: activeImportPreparation.rows,
+        resyncMetadata,
+        listId: list?.id,
+      },
+      {
+        onSuccess(result) {
+          if (mode === "paste") {
+            setCsvImportResult({
+              ...result,
+              duplicates: result.duplicates.map((entry) => ({ ...entry, row: entry.row - 1 })),
+              errors: result.errors.map((entry) => ({ ...entry, row: entry.row - 1 })),
+            });
+          } else {
+            setCsvImportResult(result);
+          }
+        },
+      }
     );
   }
 
@@ -286,6 +326,7 @@ export function AddItemDialog({ open, onClose }: Props) {
     if (isImportMode) return;
     createItem(
       {
+        listId: list?.id,
         title: form.title.trim(),
         contentType: form.contentType,
         status: form.status,
@@ -315,7 +356,7 @@ export function AddItemDialog({ open, onClose }: Props) {
   }
 
   return (
-    <Sheet open={open} onOpenChange={(next) => (!next ? close() : undefined)}>
+    <Sheet open={open} onOpenChange={(next) => { if (!next && !saving && !importing) close(); }}>
       <SheetContent
         side="right"
         className="flex h-dvh w-full max-w-[1080px] flex-col gap-0 overflow-hidden rounded-none border-l bg-background p-0 sm:w-[min(92vw,1080px)] sm:max-w-[1080px]"
@@ -323,15 +364,22 @@ export function AddItemDialog({ open, onClose }: Props) {
         <SheetHeader className="shrink-0 border-b border-[hsl(var(--border))] bg-card px-5 py-5 pr-16 text-left sm:px-7">
           <div className="flex min-w-0 flex-col gap-4">
             <div className="min-w-0">
-              <SheetTitle>Add Item</SheetTitle>
-              <SheetDescription className="max-w-2xl">Capture one item or import a list without leaving the current workspace.</SheetDescription>
+              <SheetTitle>{list ? `Add to ${list.name}` : "Add Item"}</SheetTitle>
+              <SheetDescription className="max-w-2xl">
+                {list
+                  ? "New items go into your library and this list. Matching library items are reused."
+                  : "Capture one item or import a list without leaving the current workspace."}
+              </SheetDescription>
             </div>
             <Tabs value={mode} onValueChange={handleModeChange} className="min-w-0">
-              <TabsList className="grid h-auto w-full grid-cols-4 gap-1 rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--secondary)/0.55)] p-1 shadow-none">
-                <TabsTrigger value="url" className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">URL</TabsTrigger>
-                <TabsTrigger value="search" className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Search</TabsTrigger>
-                <TabsTrigger value="manual" className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Manual</TabsTrigger>
-                <TabsTrigger value="csv" className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Imports</TabsTrigger>
+              <TabsList className={`grid h-auto w-full ${list ? "grid-cols-5" : "grid-cols-4"} gap-1 rounded-[14px] border border-[hsl(var(--border))] bg-[hsl(var(--secondary)/0.55)] p-1 shadow-none`}>
+                <TabsTrigger value="url" disabled={saving || importing} className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">URL</TabsTrigger>
+                <TabsTrigger value="search" disabled={saving || importing} className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Search</TabsTrigger>
+                <TabsTrigger value="manual" disabled={saving || importing} className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Manual</TabsTrigger>
+                <TabsTrigger value="csv" disabled={saving || importing} className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Imports</TabsTrigger>
+                {list ? (
+                  <TabsTrigger value="paste" disabled={saving || importing} className="min-w-0 rounded-[10px] px-2 py-2 text-xs shadow-none sm:text-sm">Paste</TabsTrigger>
+                ) : null}
               </TabsList>
             </Tabs>
           </div>
@@ -339,7 +387,43 @@ export function AddItemDialog({ open, onClose }: Props) {
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-            {isImportMode ? (
+            {mode === "paste" ? (
+              <div className="grid min-w-0 gap-5">
+                <Panel title="Paste titles" description="Enter one title per line. Numbered and bulleted lists work too.">
+                  <fieldset disabled={importing} className="grid gap-4">
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="grid gap-2">
+                        <Label htmlFor="list-paste-type">Item type</Label>
+                        <ContentTypeSelect id="list-paste-type" value={pasteType} onChange={(value) => {
+                          if (value === "__none__") return;
+                          setPasteType(value);
+                          setCsvImportResult(null);
+                        }} />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor="list-paste-creator">Shared author or creator (optional)</Label>
+                        <Input id="list-paste-creator" value={pasteCreator} onChange={(e) => {
+                          setPasteCreator(e.target.value);
+                          setCsvImportResult(null);
+                        }} />
+                      </div>
+                    </div>
+                    <div className="grid gap-2">
+                      <Label htmlFor="list-paste-titles">Titles</Label>
+                      <Textarea id="list-paste-titles" rows={9} value={pastedTitles} onChange={(e) => {
+                        setPastedTitles(e.target.value);
+                        setCsvImportResult(null);
+                      }} />
+                    </div>
+                  </fieldset>
+                </Panel>
+                <ImportPreviewPanel
+                  preparation={activeImportPreparation}
+                  result={csvImportResult}
+                  emptyHint="Paste titles to preview them before importing."
+                />
+              </div>
+            ) : mode === "csv" ? (
               <ImportsWorkspace
                 importSource={importSource}
                 setImportSource={setImportSource}
@@ -402,14 +486,14 @@ export function AddItemDialog({ open, onClose }: Props) {
                 <FooterHint form={form} />
               )}
               <div className="flex shrink-0 flex-wrap justify-end gap-3">
-                <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+                <Button type="button" variant="outline" onClick={close} disabled={saving || importing}>{csvImportResult ? "Done" : "Cancel"}</Button>
                 {isImportMode ? (
                   <Button type="button" onClick={handleImport} disabled={importing || activeImportPreparation.rows.length === 0}>
                     {importing ? "Importing..." : `Import ${activeImportPreparation.rows.length} item${activeImportPreparation.rows.length === 1 ? "" : "s"}`}
                   </Button>
                 ) : (
                   <Button type="submit" disabled={saving || !form.title.trim()}>
-                    {saving ? "Saving..." : "Save item"}
+                    {saving ? "Saving..." : list ? "Add to list" : "Save item"}
                   </Button>
                 )}
               </div>
@@ -763,15 +847,17 @@ function SearchSuggestions({
 function ImportPreviewPanel({
   preparation,
   result,
+  emptyHint = "Fetch a playlist or upload an export file to review rows before importing.",
 }: {
   preparation: PreparedImportResult | YouTubePlaylistImportPreview;
   result: BulkImportResult | null;
+  emptyHint?: string;
 }) {
   const hasContent = preparation.rows.length > 0 || preparation.errors.length > 0 || Boolean(result);
   if (!hasContent) {
     return (
       <Panel title="Import Preview">
-        <p className="text-sm text-muted-foreground">Fetch a playlist or upload an export file to review rows before importing.</p>
+        <p className="text-sm text-muted-foreground">{emptyHint}</p>
       </Panel>
     );
   }
@@ -816,8 +902,11 @@ function ImportResult({ result }: { result: BulkImportResult }) {
   return (
     <div className="mt-4 grid gap-3 rounded-[16px] border border-[hsl(var(--border))] bg-[hsl(var(--secondary)/0.3)] p-3">
       <div className="flex flex-wrap gap-2">
-        <Badge variant="secondary">{result.createdCount} imported</Badge>
-        <Badge variant="outline">{result.duplicateCount} duplicates</Badge>
+        {result.addedToListCount !== undefined ? (
+          <Badge variant="secondary">{result.addedToListCount} added to list</Badge>
+        ) : null}
+        <Badge variant={result.addedToListCount !== undefined ? "outline" : "secondary"}>{result.createdCount} imported</Badge>
+        <Badge variant="outline">{result.duplicateCount} {result.addedToListCount === undefined ? "duplicates" : "library matches"}</Badge>
         <Badge variant="outline">{result.failedCount} failed</Badge>
       </div>
       {result.duplicates.slice(0, 5).map((entry) => (
@@ -996,17 +1085,19 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function ContentTypeSelect({
+  id,
   value,
   onChange,
   includeNone,
 }: {
+  id?: string;
   value: ContentTypeId | "__none__";
   onChange: (value: ContentTypeId | "__none__") => void;
   includeNone?: boolean;
 }) {
   return (
     <Select value={value} onValueChange={(next) => onChange(next as ContentTypeId | "__none__")}>
-      <SelectTrigger className="bg-card"><SelectValue /></SelectTrigger>
+      <SelectTrigger id={id} className="bg-card"><SelectValue /></SelectTrigger>
       <SelectContent className="bg-card">
         <SelectGroup>
           {includeNone ? <SelectItem value="__none__">No fixed type</SelectItem> : null}

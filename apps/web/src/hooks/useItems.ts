@@ -34,7 +34,7 @@ export function useItems(filters?: { status?: StatusId; content_type?: ContentTy
 export function useCreateItem() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: CreateItemInput) => itemsApi.create(data),
+    mutationFn: (data: CreateItemInput & { listId?: string }) => itemsApi.create(data),
     onSuccess: () => invalidateLibrary(qc),
   });
 }
@@ -42,9 +42,15 @@ export function useCreateItem() {
 export function useImportItems() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ source, rows, resyncMetadata }: { source?: string; rows: ImportRowInput[]; resyncMetadata?: boolean }) =>
-      source && source !== "csv" ? itemsApi.importSource(source, rows, resyncMetadata) : itemsApi.importCsv(rows, resyncMetadata),
-    onSuccess: () => {
+    mutationFn: ({ source, rows, resyncMetadata, listId }: {
+      source?: string;
+      rows: ImportRowInput[];
+      resyncMetadata?: boolean;
+      listId?: string;
+    }) => source && source !== "csv"
+      ? itemsApi.importSource(source, rows, resyncMetadata, listId)
+      : itemsApi.importCsv(rows, resyncMetadata, listId),
+    onSettled: () => {
       void invalidateLibrary(qc);
       qc.invalidateQueries({ queryKey: [IMPORT_JOBS_QUERY_KEY] });
     },
